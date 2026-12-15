@@ -501,3 +501,103 @@ fn read_and_write_file_builtins() {
         "error was: {error}"
     );
 }
+
+// ----- Rust-style syntax ----------------------------------------------------
+
+#[test]
+fn rust_style_syntax_and_main_entry_point() {
+    let output = run("
+        fn add(a: i64, b: i64) -> i64 {
+            a + b
+        }
+        fn main() {
+            let mut total: i64 = 0;
+            let numbers: Vec<i64> = vec![1, 2, 3, 4];
+            for n in numbers {
+                total += n;
+            }
+            println!(\"total = {}\", total);
+            println!(\"add = {:?}\", add(total, 32));
+        }
+        ");
+    assert_eq!(output, "total = 10\nadd = 42\n");
+}
+
+#[test]
+fn top_level_script_still_runs_without_main() {
+    let output = run("
+        let mut x: i64 = 1;
+        x += 2;
+        println!(\"x = {}\", x);
+        ");
+    assert_eq!(output, "x = 3\n");
+}
+
+#[test]
+fn type_annotations_are_erased_not_enforced() {
+    // Annotations parse (paths, generics, references, lifetimes,
+    // tuples, arrays) but Gloss values stay dynamic.
+    let output = run("
+        let names: Vec<String> = vec![\"ana\", \"bo\"];
+        let table: std::collections::HashMap<String, i64> = {\"a\": 1};
+        let pair: (i64, String) = [1, \"x\"];
+        fn greet(name: &str) -> String {
+            return format!(\"hello {}\", name);
+        }
+        fn first<'a>(items: &'a Vec<i64>) -> i64 {
+            return items[0];
+        }
+        print(names);
+        print(table[\"a\"], pair[1]);
+        print(greet(\"gloss\"));
+        print(first(vec![9, 8]));
+        let anything: i64 = \"not a number\";
+        print(anything);
+        ");
+    assert_eq!(output, "[ana, bo]\n1 x\nhello gloss\n9\nnot a number\n");
+}
+
+#[test]
+fn rust_macros_ranges_and_compound_assignment() {
+    let output = run("
+        let repeated = vec![7; 3];
+        println!(\"{:?}\", repeated);
+        println!();
+        let mut sum = 0;
+        for i in 0..=4 {
+            sum += i;
+        }
+        print(sum);
+        let mut a = [10, 20];
+        a[0] -= 3;
+        a[1] *= 2;
+        print(a);
+        let m = {\"k\": 5};
+        m.k += 1;
+        print(m.k);
+        print(format!(\"{} + {} = {}\", 1, 2, 3));
+        ");
+    assert_eq!(output, "[7, 7, 7]\n\n10\n[7, 40]\n6\n1 + 2 = 3\n");
+}
+
+#[test]
+fn println_placeholder_count_must_match() {
+    let result = run_source("fn main() { println!(\"{} {}\", 1); }");
+    let error = result.expect_err("mismatched placeholders must fail");
+    assert!(
+        error.to_string().contains("placeholder"),
+        "error was: {error}"
+    );
+}
+
+#[test]
+fn pub_const_and_static_are_accepted() {
+    let output = run("
+        const LIMIT: i64 = 3;
+        static NAME: &str = \"gloss\";
+        pub fn main() {
+            println!(\"{} {}\", NAME, LIMIT);
+        }
+        ");
+    assert_eq!(output, "gloss 3\n");
+}

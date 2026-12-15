@@ -1,8 +1,8 @@
 [package]
 name = "gloss"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Gloss — a small programming language implemented in Rust that removes Rust's user-facing pain points (no lifetimes, no borrow checker in Gloss code)."
+description = "Gloss — Rust rewritten in Rust, without the borrow checker."
 license = "MIT"
 
 [[bin]]

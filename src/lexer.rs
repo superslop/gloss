@@ -47,9 +47,20 @@ pub enum TokenKind {
     Greater,
     GreaterEqual,
     AndAnd,
+    Amp,
     OrOr,
     Pipe,
     FatArrow,
+    Arrow,
+    DoubleColon,
+    DotDot,
+    DotDotEqual,
+    PlusEqual,
+    MinusEqual,
+    StarEqual,
+    SlashEqual,
+    PercentEqual,
+    Lifetime(String),
 
     // Literals and names
     Number(f64),
@@ -176,28 +187,90 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, GlossError> {
                 pos += 1;
             }
             ':' => {
-                tokens.push(Token::new(TokenKind::Colon, ":".to_string(), start_line));
-                pos += 1;
+                if peek_next(pos) == Some(':') {
+                    tokens.push(Token::new(
+                        TokenKind::DoubleColon,
+                        "::".to_string(),
+                        start_line,
+                    ));
+                    pos += 2;
+                } else {
+                    tokens.push(Token::new(TokenKind::Colon, ":".to_string(), start_line));
+                    pos += 1;
+                }
             }
             '.' => {
-                tokens.push(Token::new(TokenKind::Dot, ".".to_string(), start_line));
-                pos += 1;
+                if peek_next(pos) == Some('.') {
+                    if chars.get(pos + 2).copied() == Some('=') {
+                        tokens.push(Token::new(
+                            TokenKind::DotDotEqual,
+                            "..=".to_string(),
+                            start_line,
+                        ));
+                        pos += 3;
+                    } else {
+                        tokens.push(Token::new(TokenKind::DotDot, "..".to_string(), start_line));
+                        pos += 2;
+                    }
+                } else {
+                    tokens.push(Token::new(TokenKind::Dot, ".".to_string(), start_line));
+                    pos += 1;
+                }
             }
             '+' => {
-                tokens.push(Token::new(TokenKind::Plus, "+".to_string(), start_line));
-                pos += 1;
+                if peek_next(pos) == Some('=') {
+                    tokens.push(Token::new(
+                        TokenKind::PlusEqual,
+                        "+=".to_string(),
+                        start_line,
+                    ));
+                    pos += 2;
+                } else {
+                    tokens.push(Token::new(TokenKind::Plus, "+".to_string(), start_line));
+                    pos += 1;
+                }
             }
             '-' => {
-                tokens.push(Token::new(TokenKind::Minus, "-".to_string(), start_line));
-                pos += 1;
+                if peek_next(pos) == Some('>') {
+                    tokens.push(Token::new(TokenKind::Arrow, "->".to_string(), start_line));
+                    pos += 2;
+                } else if peek_next(pos) == Some('=') {
+                    tokens.push(Token::new(
+                        TokenKind::MinusEqual,
+                        "-=".to_string(),
+                        start_line,
+                    ));
+                    pos += 2;
+                } else {
+                    tokens.push(Token::new(TokenKind::Minus, "-".to_string(), start_line));
+                    pos += 1;
+                }
             }
             '*' => {
-                tokens.push(Token::new(TokenKind::Star, "*".to_string(), start_line));
-                pos += 1;
+                if peek_next(pos) == Some('=') {
+                    tokens.push(Token::new(
+                        TokenKind::StarEqual,
+                        "*=".to_string(),
+                        start_line,
+                    ));
+                    pos += 2;
+                } else {
+                    tokens.push(Token::new(TokenKind::Star, "*".to_string(), start_line));
+                    pos += 1;
+                }
             }
             '%' => {
-                tokens.push(Token::new(TokenKind::Percent, "%".to_string(), start_line));
-                pos += 1;
+                if peek_next(pos) == Some('=') {
+                    tokens.push(Token::new(
+                        TokenKind::PercentEqual,
+                        "%=".to_string(),
+                        start_line,
+                    ));
+                    pos += 2;
+                } else {
+                    tokens.push(Token::new(TokenKind::Percent, "%".to_string(), start_line));
+                    pos += 1;
+                }
             }
             '/' => {
                 if peek_next(pos) == Some('/') {
@@ -208,6 +281,13 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, GlossError> {
                         }
                         pos += 1;
                     }
+                } else if peek_next(pos) == Some('=') {
+                    tokens.push(Token::new(
+                        TokenKind::SlashEqual,
+                        "/=".to_string(),
+                        start_line,
+                    ));
+                    pos += 2;
                 } else {
                     tokens.push(Token::new(TokenKind::Slash, "/".to_string(), start_line));
                     pos += 1;
@@ -277,10 +357,11 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, GlossError> {
                     tokens.push(Token::new(TokenKind::AndAnd, "&&".to_string(), start_line));
                     pos += 2;
                 } else {
-                    return Err(GlossError::lex(
-                        start_line,
-                        "unexpected character '&' (did you mean '&&'?)",
-                    ));
+                    // Single `&` appears in Rust type annotations
+                    // (`&str`, `&mut Vec<i64>`); the parser rejects it
+                    // anywhere else.
+                    tokens.push(Token::new(TokenKind::Amp, "&".to_string(), start_line));
+                    pos += 1;
                 }
             }
             '|' => {
@@ -340,6 +421,20 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, GlossError> {
                             raw.push(e);
                         }
                         pos += 2;
+                    } else if ch == '{' && peek_next(pos) == Some('}') {
+                        // `{}` is a Rust format placeholder, kept as
+                        // literal text for `println!`/`format!` to fill.
+                        text.push_str("{}");
+                        raw.push_str("{}");
+                        pos += 2;
+                    } else if ch == '{'
+                        && peek_next(pos) == Some(':')
+                        && chars.get(pos + 2).copied() == Some('?')
+                        && chars.get(pos + 3).copied() == Some('}')
+                    {
+                        text.push_str("{:?}");
+                        raw.push_str("{:?}");
+                        pos += 4;
                     } else if ch == '{' && peek_next(pos) == Some('{') {
                         // `{{` is an escaped literal brace.
                         text.push('{');
@@ -436,6 +531,29 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>, GlossError> {
                     .parse()
                     .map_err(|_| GlossError::lex(start_line, format!("invalid number '{text}'")))?;
                 tokens.push(Token::new(TokenKind::Number(number), text, start_line));
+            }
+
+            // Rust lifetime (`'a`, `'static`) in type annotations.
+            // Gloss has no character literals, so this is unambiguous.
+            '\'' => {
+                pos += 1;
+                let mut text = String::new();
+                while let Some(ch) = peek(pos) {
+                    if ch.is_alphanumeric() || ch == '_' {
+                        text.push(ch);
+                        pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if text.is_empty() {
+                    return Err(GlossError::lex(start_line, "unexpected character '\''"));
+                }
+                tokens.push(Token::new(
+                    TokenKind::Lifetime(text.clone()),
+                    format!("'{text}"),
+                    start_line,
+                ));
             }
 
             // Identifier or keyword.

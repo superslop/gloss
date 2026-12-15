@@ -4,21 +4,9 @@
 //! (that is what "tree-walk interpreter" means). Every node that can fail
 //! at runtime carries the line it came from, for error reporting.
 
-/// Binary operators that need both operands evaluated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BinaryOp {
-    Add,
-    Subtract,
-    Multiply,
-    Divide,
-    Modulo,
-    Equal,
-    NotEqual,
-    Less,
-    LessEqual,
-    Greater,
-    GreaterEqual,
-}
+/// Binary operators that need both operands evaluated. The enum lives
+/// in the runtime so compiled programs share it with the interpreter.
+pub use crate::gloss_runtime::BinaryOp;
 
 /// Logical operators, evaluated with short-circuiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +93,15 @@ pub enum Expr {
         value: Box<Expr>,
         line: usize,
     },
+    /// Compound assignment (`x += 1`, `a[i] -= 2`, `m.k *= 3`): the
+    /// target is a variable, index, or dot-access expression, read
+    /// once, combined with the value, and written back.
+    CompoundAssign {
+        target: Box<Expr>,
+        op: BinaryOp,
+        value: Box<Expr>,
+        line: usize,
+    },
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
@@ -137,6 +134,12 @@ pub enum Expr {
         line: usize,
     },
     ArrayLiteral(Vec<Expr>),
+    /// Rust-style repeat array: `vec![value; count]`.
+    ArrayRepeat {
+        value: Box<Expr>,
+        count: Box<Expr>,
+        line: usize,
+    },
     MapLiteral(Vec<(String, Expr)>),
     /// An anonymous (or named) function value: `fn (a, b) { ... }`.
     Function {
@@ -173,6 +176,7 @@ pub enum Stmt {
         name: String,
         params: Vec<Param>,
         body: Vec<Stmt>,
+        line: usize,
     },
     Return {
         value: Option<Expr>,

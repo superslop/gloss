@@ -2,21 +2,26 @@
 //!
 //! Usage:
 //! - `gloss run <file.gloss>` — execute a Gloss source file.
+//! - `gloss build <file.gloss>` — transpile to Rust and compile a
+//!   native binary with `rustc -O`.
 //! - `gloss` or `gloss repl` — start an interactive REPL.
 //! - `gloss --help` / `gloss --version`.
 
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-use gloss::Interpreter;
+use gloss::{build_file, BuildOptions, Interpreter};
 
 const HELP: &str = "\
-Gloss — a small programming language implemented in Rust.
+Gloss — Rust rewritten in Rust, without the borrow checker.
 
 USAGE:
     gloss run <file.gloss> [args...]    Execute a Gloss source file;
                                         extra args are visible to the
                                         program through args()
+    gloss build <file.gloss> [-o <binary>] [--emit-rs <file.rs>]
+                                        Transpile to Rust and compile
+                                        a native binary with rustc -O
     gloss repl                Start the interactive REPL
     gloss                     Start the interactive REPL
     gloss --help              Show this help text
@@ -45,6 +50,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("build") => build_command(&arguments[1..]),
         Some("--help") | Some("-h") => {
             print!("{HELP}");
             ExitCode::SUCCESS
@@ -55,7 +61,7 @@ fn main() -> ExitCode {
         }
         Some(other) => {
             eprintln!("error: unknown command '{other}'");
-            eprintln!("usage: gloss run <file.gloss> | gloss repl | gloss --help");
+            eprintln!("usage: gloss run <file.gloss> | gloss build <file.gloss> | gloss repl | gloss --help");
             ExitCode::from(2)
         }
     }
@@ -141,6 +147,70 @@ fn run_repl() -> ExitCode {
                 println!();
                 return ExitCode::SUCCESS;
             }
+        }
+    }
+}
+
+/// `gloss build <file.gloss> [-o <binary>] [--emit-rs <file.rs>]`
+fn build_command(arguments: &[String]) -> ExitCode {
+    let mut input: Option<String> = None;
+    let mut options = BuildOptions::default();
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "-o" | "--output" => {
+                index += 1;
+                match arguments.get(index) {
+                    Some(path) => options.output = Some(std::path::PathBuf::from(path)),
+                    None => {
+                        eprintln!("error: '-o' needs an output path");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--emit-rs" => {
+                index += 1;
+                match arguments.get(index) {
+                    Some(path) => options.emit_rs = Some(std::path::PathBuf::from(path)),
+                    None => {
+                        eprintln!("error: '--emit-rs' needs a file path");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            other if other.starts_with('-') => {
+                eprintln!("error: unknown build option '{other}'");
+                eprintln!("usage: gloss build <file.gloss> [-o <binary>] [--emit-rs <file.rs>]");
+                return ExitCode::from(2);
+            }
+            path => {
+                if input.is_some() {
+                    eprintln!("error: 'gloss build' takes exactly one file");
+                    return ExitCode::from(2);
+                }
+                input = Some(path.to_string());
+            }
+        }
+        index += 1;
+    }
+
+    let input = match input {
+        Some(input) => input,
+        None => {
+            eprintln!("error: 'gloss build' needs a file path");
+            eprintln!("usage: gloss build <file.gloss> [-o <binary>] [--emit-rs <file.rs>]");
+            return ExitCode::from(2);
+        }
+    };
+
+    match build_file(std::path::Path::new(&input), &options) {
+        Ok(output) => {
+            println!("built {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::from(1)
         }
     }
 }

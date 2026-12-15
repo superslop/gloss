@@ -4,30 +4,64 @@
 [![Release](https://img.shields.io/github/v/release/superslop/gloss)](https://github.com/superslop/gloss/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**Gloss is a programming language implemented in Rust that removes Rust's
-user-facing pain points — no lifetimes, no borrow checker, no compile wait in
-development — while keeping a safe, fast Rust binary underneath.**
+**Gloss is Rust rewritten in Rust, without the borrow checker.**
 
-You write dynamic, readable code with string interpolation, pattern matching,
-pipes, and a batteries-included standard library. The interpreter that runs it
-is written in safe, std-only Rust (zero external crates).
+Everything is being rewritten in Rust. So we rewrote Rust. In Rust.
 
-> Name note: other, unrelated projects also use the name "Gloss" (for example
-> a Haskell graphics library and a Ruby dialect). This project is independent
-> of them.
+Write Rust — `let mut`, type annotations, `println!`, `vec!`,
+`fn main()` — with no borrow checker, no lifetimes, and no ownership
+fights. Run it instantly while developing, then build a native binary
+for release. Gloss itself is written in Rust, and `gloss build`
+compiles your program through Rust. Rust all the way down.
 
-## Rust pain points → Gloss fixes
+```sh
+gloss run examples/rust_style.gloss     # interpreted, instant
+gloss build examples/rust_style.gloss   # native binary, rustc -O
+./rust_style                            # native binary
+```
 
-| Rust pain point | Gloss fix | Status |
-|---|---|---|
-| Fighting the borrow checker | Values are shared and mutated freely — no ownership, no `Rc<RefCell<...>>` in your code; the interpreter handles memory internally | ✅ Delivered |
-| Lifetime syntax (`&'a`, elision rules) | No lifetimes are exposed at all — there is no syntax for them | ✅ Delivered |
-| Slow compile–run iteration | The interpreter runs your program instantly; there is no compile step in development | ✅ Delivered |
-| Compile wait for release builds | A transpiler to Rust (native binary out) is planned for releases only, so the wait happens once per release, not per edit | 🗺️ Roadmap |
-| Async / trait / generic complexity | Dynamic values and one small standard library instead of trait-bound puzzles | ✅ Delivered (for generics/traits) |
-| Concurrency model complexity | Not solved yet — Gloss is single-threaded today | 🗺️ Roadmap |
-| Cryptic, multi-page type errors | Short, single-line errors that name the problem and the line number | ✅ Delivered |
-| Ecosystem choice paralysis (which crate for X?) | A batteries-included standard library: strings, math, collections, file I/O, higher-order functions | ✅ Delivered |
+The implementation is safe, std-only Rust (zero external crates), and the
+generated program embeds the same runtime the interpreter uses.
+
+## Supported / unsupported
+
+**Supported**
+
+- `fn main()` entry point, plus top-level scripts and a REPL
+- `let`, `let mut`, `const`, `static`, `pub fn`, assignment, compound
+  assignment (`+=`, `-=`, `*=`, `/=`, `%=`)
+- Type annotations on variables, parameters, and returns — including
+  paths, generics, references, lifetimes, tuples, and arrays
+- Generic parameter lists and `where` clauses
+- `println!`, `format!`, `vec![...]`, `vec![value; count]`
+- `if` / `else`, `while`, `for ... in`, ranges (`0..5`, `0..=5`)
+- `match` with literal, wildcard, and binding patterns
+- Functions, closures, recursion, first-class functions, default
+  parameters, tail-expression returns
+- Arrays, maps, indexing, dot access, string interpolation
+- Pipes (`|>`), `try` / `catch`, `import`
+- Built-in standard library: strings, math, collections, file I/O,
+  higher-order functions
+- `gloss run` for instant execution, `gloss build` for a native binary
+  compiled through Rust with `rustc -O`
+
+**Unsupported**
+
+- The borrow checker — removed on purpose
+- Lifetimes, ownership, and move semantics as language rules
+- Enforced static typing, trait bounds, and generic specialization
+- `struct`, `enum`, `impl`, and `trait` definitions
+- Methods and `self`
+- `mod`, `use`, crates, and Cargo dependencies in Gloss programs
+- `async` / `await`, threads, and concurrency
+- `unsafe`, raw pointers, and references as values
+- Pattern destructuring and match guards
+- Iterator adapters such as `.iter().map().collect()`
+- Rust macros other than `println!`, `format!`, and `vec!`
+- The Rust standard library beyond the Gloss builtins above
+- Distinct integer types and character literals
+- Nested `import` in `gloss build` (top-level `import` is supported)
+- A package manager, formatter, and language server
 
 ## Feature tour (v0.2)
 
@@ -77,6 +111,54 @@ total = 10
 caught: division by zero
 ```
 
+## Rust, rewritten in Rust
+
+This is a Gloss program (`examples/rust_style.gloss`):
+
+```rust
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let mut total: i64 = 0;
+    let numbers: Vec<i64> = vec![1, 2, 3, 4];
+    for n in numbers {
+        total += n;
+    }
+    println!("total = {}", total);
+    println!("add = {:?}", add(total, 32));
+}
+```
+
+Top-level scripts without a `main` also work. If both top-level
+statements and a `main` exist, the statements run first, then `main`
+is called.
+
+## Compiling to a native binary
+
+```sh
+gloss build program.gloss              # writes ./program
+gloss build program.gloss -o app       # choose the output path
+gloss build program.gloss --emit-rs program.rs
+```
+
+`gloss build` lowers the AST to standalone Rust source — one native
+Rust function per Gloss function, locals resolved to lexical bindings,
+`try`/`catch` lowered to `Result` — embeds the shared
+`gloss_runtime`, writes it to a temporary directory, and invokes
+`rustc -O`. The resulting binary needs no Gloss installation; building
+needs a Rust toolchain (`rustc` on `PATH`, in `~/.cargo/bin`, or via
+`GLOSS_RUSTC`). Top-level `import` is expanded at compile time; nested
+imports are rejected with a compile error.
+
+Benchmark the two modes with recursive `fib(30)`:
+
+```sh
+cargo build --release
+python3 benchmarks/benchmark.py
+```
+
 ## The same task in Rust and in Gloss
 
 Rust (correct, safe — and ceremony-heavy for a small task):
@@ -90,25 +172,18 @@ fn main() {
 }
 ```
 
-Gloss:
+Gloss — the same Rust, rewritten in Rust, without the borrow checker:
 
-```gloss
-let names = ["ana", "bo", "cy"];
-push(names, "di");
-let loud = map(names, fn(n) { return upper(n); });
-print(loud);
+```rust
+fn main() {
+    let mut names = vec!["ana", "bo", "cy"];
+    push(names, "di");
+    let loud = map(names, fn(n) { return upper(n); });
+    println!("{:?}", loud);
+}
 ```
 
-Both print the same list (Gloss prints strings without quotes:
-`[ANA, BO, CY, DI]`).
-
-**Honest trade-offs:** Gloss is interpreted and dynamically typed. It trades
-Rust's raw performance and compile-time guarantees for iteration speed and
-simplicity. Errors that Rust catches at compile time surface in Gloss at
-runtime (with line numbers, and `try`/`catch` to handle them). Gloss is not
-faster than Rust, and it is not a replacement for Rust where compile-time
-guarantees are the point — it is the comfortable layer you reach for when
-they are not.
+Both print the same list: `[ANA, BO, CY, DI]`.
 
 ## Features
 
@@ -123,6 +198,8 @@ they are not.
 - **`try`/`catch`**: runtime errors become a catchable message string
 - Arrays and maps, index access (`a[i]`, `m["k"]`) and **dot access** (`user.name`)
 - **`import "file.gloss"`**: split programs across files
+- **Rust syntax**: `let mut`, type annotations, `println!`, `format!`,
+  `vec!`, ranges, compound assignment, `fn main()` entry point
 - Numbers, strings, booleans, `nil`; arithmetic, comparison, and logic operators
 
 **Standard library (builtins)**
@@ -227,6 +304,7 @@ cargo build --release
 ```sh
 cargo build
 cargo run -- run examples/hello.gloss       # run a file
+cargo run -- build examples/rust_style.gloss  # compile a native binary
 cargo run -- run examples/tour.gloss        # the v0.2 feature tour
 cargo run -- run examples/showcase.gloss    # every feature, deterministic output
 cargo run -- run script.gloss a b c         # args() in the program returns ["a", "b", "c"]
@@ -258,8 +336,9 @@ stderr, and make `gloss run` exit with a non-zero status.
 | Question | Decision |
 |---|---|
 | Implementation language | Rust |
-| Execution route (now) | Tree-walk interpreter |
-| Execution route (later) | Bytecode VM, then a transpiler to Rust — deferred |
+| Execution route (development) | Tree-walk interpreter |
+| Execution route (release) | Transpiler to Rust, then `rustc -O` (`gloss build`) |
+| Type annotations | Rust syntax accepted |
 | File extension | `.gloss` |
 | Values / typing | Dynamic (numbers, strings, booleans, nil, arrays, maps, functions) |
 | Memory model exposed to users | None — no lifetimes, no borrow checker, no manual memory |
@@ -273,24 +352,33 @@ stderr, and make `gloss run` exit with a non-zero status.
 ## Project layout
 
 ```
-Cargo.toml                  package: gloss 0.2.0, std-only
+Cargo.toml                  package: gloss 0.3.0, std-only
 src/
-  main.rs                   CLI: run a file (with args), or the REPL
-  lib.rs                    library API (run_source, run_source_in_dir, Interpreter)
+  main.rs                   CLI: run, build, or the REPL
+  lib.rs                    library API (run_source, generate_rust, build_file)
   lexer.rs                  source text -> tokens (incl. interpolation scanning)
-  parser.rs                 tokens -> AST (recursive descent)
+  parser.rs                 tokens -> AST (recursive descent, Rust-style syntax)
   ast.rs                    AST node definitions
-  interpreter.rs            tree-walk evaluator; builtins, imports, output buffer
+  interpreter.rs            tree-walk evaluator; imports, output buffer
   environment.rs            chained scopes (closures capture these)
-  value.rs                  the dynamic Value type and its display rules
-  error.rs                  GlossError with kind + line number
+  gloss_runtime.rs          shared runtime: Value, GlossError, builtins;
+                            embedded verbatim into generated programs
+  codegen_rust.rs           AST -> standalone Rust source
+  build.rs                  gloss build: temp dir + rustc -O
+  value.rs                  interpreter function payload; runtime re-exports
+  error.rs                  GlossError re-export from the runtime
 examples/
   hello.gloss               smallest program
   tour.gloss                the v0.2 feature tour from this README
   showcase.gloss            every feature, deterministic output
   showcase.expected.txt     exact expected stdout of the showcase
+  rust_style.gloss          Rust-style syntax with fn main()
+benchmarks/
+  fib.gloss                 recursive fib(30)
+  benchmark.py              interpreted vs native timing
 tests/
-  run_tests.rs              integration tests
+  run_tests.rs              interpreter integration tests
+  native_build.rs           interpreted vs native stdout must match
   fixtures/                 mathlib.gloss and the import-cycle pair
 .github/workflows/ci.yml    build + test + showcase diff
 ```
@@ -298,15 +386,37 @@ tests/
 ## Roadmap
 
 1. **v0.1 (done):** tree-walk interpreter, CLI, REPL, tests, first release.
-2. **v0.2 (done):** core language features and a real standard library — see
-   the changelog below.
-3. **Later:** a bytecode compiler and VM for speed, keeping the same front
-   end (lexer/parser/AST).
-4. **Later:** a transpiler to Rust for release builds — Gloss source in,
-   native binary out.
+2. **v0.2 (done):** core language features and a real standard library.
+3. **v0.3 (done):** Rust-style syntax and the transpiler to Rust —
+   `gloss build` produces a native binary; see the changelog below.
+4. **Later:** more of Rust, rewritten in Rust — `struct`, `enum`,
+   `impl`, modules, and enforced static typing.
 5. **Later:** a concurrency story (today Gloss is single-threaded).
 
 ## Changelog
+
+### v0.3.0
+
+- Rust syntax (non-breaking): `let mut`; type annotations on `let`,
+  parameters, and returns (paths, generics, references, lifetimes,
+  tuples, and arrays); generic parameter lists and `where` clauses;
+  `println!` / `format!` with `{}` and `{:?}`
+  placeholders; `vec![...]` and `vec![value; count]`; ranges `0..5` and
+  `0..=5`; compound assignment; tail-expression returns; `pub fn`;
+  `const` / `static` aliases
+- `fn main()` is an automatic entry point when present; top-level
+  scripts keep working
+- `gloss build <file.gloss> [-o <binary>] [--emit-rs <file.rs>]`:
+  transpiles Gloss to standalone Rust (lexical bindings, native
+  functions returning `Result<Value, GlossError>`) and compiles it with
+  `rustc -O` into a native binary; top-level `import` is expanded at
+  compile time
+- `Value`, `GlossError`, and the builtin standard library extracted into
+  the shared `gloss_runtime`, used by both the interpreter and generated
+  programs so semantics cannot drift
+- Integration tests asserting identical stdout under `gloss run` and
+  `gloss build` for the tour, showcase, and Rust-style examples, plus a
+  `fib(30)` benchmark (`benchmarks/benchmark.py`)
 
 ### v0.2.0
 

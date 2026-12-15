@@ -81,6 +81,183 @@ impl Parser {
         ))
     }
 
+    /// Kind of the token `offset` positions ahead (clamped to EOF).
+    fn peek_kind(&self, offset: usize) -> &TokenKind {
+        let index = (self.pos + offset).min(self.tokens.len() - 1);
+        &self.tokens[index].kind
+    }
+
+    /// Identifier name `offset` tokens ahead, if that token is one.
+    fn peek_identifier(&self, offset: usize) -> Option<&str> {
+        match self.peek_kind(offset) {
+            TokenKind::Identifier(name) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Consumes the current token if it is the identifier `name`.
+    /// Used for Rust keywords Gloss treats contextually (`mut`, `pub`,
+    /// `const`), so those words stay usable as ordinary variables.
+    fn eat_identifier(&mut self, name: &str) -> bool {
+        if self.peek_identifier(0) == Some(name) {
+            self.advance();
+            return true;
+        }
+        false
+    }
+
+    // ----- Rust-style type annotations (parsed, then erased) -------------
+
+    /// Parses an optional `: Type` annotation and discards it. Gloss
+    /// values stay dynamically typed; annotations exist so Rust-style
+    /// declarations parse unchanged.
+    fn parse_optional_type_annotation(&mut self) -> Result<(), GlossError> {
+        if self.eat(&TokenKind::Colon) {
+            self.parse_type()?;
+        }
+        Ok(())
+    }
+
+    /// Parses one Rust type: paths (`std::vec::Vec`), generics
+    /// (`HashMap<String, i64>`), references (`&'a mut str`), tuples,
+    /// arrays/slices (`[i64; 3]`, `[u8]`), function pointers, `dyn` /
+    /// `impl` prefixes, and the never type `!`. The result is erased.
+    fn parse_type(&mut self) -> Result<(), GlossError> {
+        match self.current_kind().clone() {
+            TokenKind::Amp => {
+                self.advance();
+                if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                    self.advance();
+                }
+                self.eat_identifier("mut");
+                self.parse_type()
+            }
+            TokenKind::Star => {
+                // Raw pointer: `*const T` / `*mut T`.
+                self.advance();
+                if !self.eat_identifier("const") {
+                    self.eat_identifier("mut");
+                }
+                self.parse_type()
+            }
+            TokenKind::Bang => {
+                self.advance(); // never type `!`
+                Ok(())
+            }
+            TokenKind::Fn => {
+                self.advance();
+                self.expect(&TokenKind::LeftParen, "expected '(' in function type")?;
+                if !matches!(self.current_kind(), TokenKind::RightParen) {
+                    loop {
+                        self.parse_type()?;
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        if matches!(self.current_kind(), TokenKind::RightParen) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RightParen, "expected ')' in function type")?;
+                if self.eat(&TokenKind::Arrow) {
+                    self.parse_type()?;
+                }
+                Ok(())
+            }
+            TokenKind::LeftParen => {
+                self.advance();
+                if !matches!(self.current_kind(), TokenKind::RightParen) {
+                    loop {
+                        self.parse_type()?;
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        if matches!(self.current_kind(), TokenKind::RightParen) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RightParen, "expected ')' after tuple type")?;
+                Ok(())
+            }
+            TokenKind::LeftBracket => {
+                self.advance();
+                self.parse_type()?;
+                if self.eat(&TokenKind::Semicolon) {
+                    // Array length: a number or a constant name.
+                    match self.current_kind().clone() {
+                        TokenKind::Number(_) | TokenKind::Identifier(_) => {
+                            self.advance();
+                        }
+                        _ => {
+                            return Err(GlossError::parse(
+                                self.current_line(),
+                                "expected an array length in type annotation",
+                            ));
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RightBracket, "expected ']' after array type")?;
+                Ok(())
+            }
+            TokenKind::Identifier(name) => {
+                if name == "dyn" || name == "impl" {
+                    self.advance();
+                    return self.parse_type();
+                }
+                self.advance();
+                // Path segments: `std::collections::HashMap`.
+                while self.eat(&TokenKind::DoubleColon) {
+                    match self.current_kind().clone() {
+                        TokenKind::Identifier(_) => {
+                            self.advance();
+                        }
+                        _ => {
+                            return Err(GlossError::parse(
+                                self.current_line(),
+                                "expected a name after '::' in type annotation",
+                            ));
+                        }
+                    }
+                }
+                // Generic arguments: `Vec<i64>`, `Result<T, E>`.
+                if self.eat(&TokenKind::Less) {
+                    loop {
+                        match self.current_kind().clone() {
+                            TokenKind::Lifetime(_) | TokenKind::Number(_) => {
+                                self.advance();
+                            }
+                            TokenKind::Identifier(_)
+                                if matches!(self.peek_kind(1), TokenKind::Equal) =>
+                            {
+                                // Associated-type binding: `Item = i64`.
+                                self.advance();
+                                self.advance();
+                                self.parse_type()?;
+                            }
+                            _ => self.parse_type()?,
+                        }
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        if matches!(self.current_kind(), TokenKind::Greater) {
+                            break;
+                        }
+                    }
+                    self.expect(&TokenKind::Greater, "expected '>' after generic arguments")?;
+                }
+                Ok(())
+            }
+            _ => Err(GlossError::parse(
+                self.current_line(),
+                format!(
+                    "expected a type annotation, found '{}'",
+                    self.current_lexeme()
+                ),
+            )),
+        }
+    }
+
     // ----- program and statements ----------------------------------------
 
     fn parse_program(&mut self) -> Result<Vec<Stmt>, GlossError> {
@@ -96,6 +273,18 @@ impl Parser {
     }
 
     fn parse_statement(&mut self) -> Result<Stmt, GlossError> {
+        // Rust-style `pub fn`, and `const` / `static` as `let` aliases.
+        // These words are contextual: `pub`, `const`, and `static`
+        // remain usable as ordinary variable names elsewhere.
+        if self.peek_identifier(0) == Some("pub") && matches!(self.peek_kind(1), TokenKind::Fn) {
+            self.advance(); // 'pub'
+            return self.parse_function_declaration();
+        }
+        if matches!(self.peek_identifier(0), Some("const") | Some("static"))
+            && self.peek_identifier(1).is_some()
+        {
+            return self.parse_const_declaration();
+        }
         match self.current_kind() {
             TokenKind::LeftBrace => {
                 let statements = self.parse_block()?;
@@ -133,7 +322,11 @@ impl Parser {
 
     fn parse_let(&mut self) -> Result<Stmt, GlossError> {
         self.advance(); // 'let'
+                        // Rust-style `let mut x` is an alias for `let x`: every Gloss
+                        // binding is already mutable.
+        self.eat_identifier("mut");
         let (name, _line) = self.expect_identifier("expected a variable name after 'let'")?;
+        self.parse_optional_type_annotation()?;
         let initializer = if self.eat(&TokenKind::Equal) {
             Some(self.parse_expression()?)
         } else {
@@ -143,21 +336,143 @@ impl Parser {
         Ok(Stmt::Let { name, initializer })
     }
 
+    /// Rust-style `const NAME: Type = value;` (and `static`), treated
+    /// exactly like a `let` declaration.
+    fn parse_const_declaration(&mut self) -> Result<Stmt, GlossError> {
+        self.advance(); // 'const' or 'static'
+        self.eat_identifier("mut");
+        let (name, _line) = self.expect_identifier("expected a name after 'const'/'static'")?;
+        self.parse_optional_type_annotation()?;
+        self.expect(&TokenKind::Equal, "expected '=' in const declaration")?;
+        let initializer = Some(self.parse_expression()?);
+        self.expect(
+            &TokenKind::Semicolon,
+            "expected ';' after const declaration",
+        )?;
+        Ok(Stmt::Let { name, initializer })
+    }
+
     fn parse_function_declaration(&mut self) -> Result<Stmt, GlossError> {
-        self.advance(); // 'fn'
+        let fn_token = self.advance(); // 'fn'
         let (name, _line) = self.expect_identifier("expected a function name after 'fn'")?;
+        self.parse_optional_generics()?;
         let (params, body) = self.parse_function_tail()?;
-        Ok(Stmt::Function { name, params, body })
+        Ok(Stmt::Function {
+            name,
+            params,
+            body,
+            line: fn_token.line,
+        })
+    }
+
+    /// Parses an optional Rust generic parameter list (`<'a, T: Clone,
+    /// const N: usize>`) and erases it.
+    fn parse_optional_generics(&mut self) -> Result<(), GlossError> {
+        if !self.eat(&TokenKind::Less) {
+            return Ok(());
+        }
+        loop {
+            match self.current_kind().clone() {
+                TokenKind::Lifetime(_) => {
+                    self.advance();
+                    if self.eat(&TokenKind::Colon) {
+                        self.parse_type_bounds()?;
+                    }
+                }
+                TokenKind::Identifier(name) if name == "const" => {
+                    self.advance();
+                    self.expect_identifier("expected a const generic name")?;
+                    self.parse_optional_type_annotation()?;
+                }
+                TokenKind::Identifier(_) => {
+                    self.advance();
+                    if self.eat(&TokenKind::Colon) {
+                        self.parse_type_bounds()?;
+                    }
+                    if self.eat(&TokenKind::Equal) {
+                        self.parse_type()?;
+                    }
+                }
+                _ => {
+                    return Err(GlossError::parse(
+                        self.current_line(),
+                        format!(
+                            "expected a generic parameter, found '{}'",
+                            self.current_lexeme()
+                        ),
+                    ));
+                }
+            }
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            if matches!(self.current_kind(), TokenKind::Greater) {
+                break;
+            }
+        }
+        self.expect(&TokenKind::Greater, "expected '>' after generic parameters")?;
+        Ok(())
+    }
+
+    /// Parses `Bound + Bound + 'lifetime` after a generic colon.
+    fn parse_type_bounds(&mut self) -> Result<(), GlossError> {
+        loop {
+            if matches!(self.current_kind(), TokenKind::Lifetime(_)) {
+                self.advance();
+            } else {
+                self.parse_type()?;
+            }
+            if !self.eat(&TokenKind::Plus) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses an optional Rust `where` clause and erases it.
+    fn parse_optional_where_clause(&mut self) -> Result<(), GlossError> {
+        if !self.eat_identifier("where") {
+            return Ok(());
+        }
+        loop {
+            match self.current_kind().clone() {
+                TokenKind::Lifetime(_) => {
+                    self.advance();
+                }
+                TokenKind::Identifier(_) => {
+                    self.advance();
+                }
+                _ => {
+                    return Err(GlossError::parse(
+                        self.current_line(),
+                        "expected a type name in where clause",
+                    ));
+                }
+            }
+            self.expect(&TokenKind::Colon, "expected ':' in where clause")?;
+            self.parse_type_bounds()?;
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+            if matches!(self.current_kind(), TokenKind::LeftBrace) {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Parses the shared `(params) { body }` part of a function.
-    /// Each parameter may carry a default: `fn greet(name = "world")`.
+    /// Each parameter may carry a default (`fn greet(name = "world")`)
+    /// and/or a Rust-style type annotation (`fn add(a: i64) -> i64`),
+    /// which is parsed and erased.
     fn parse_function_tail(&mut self) -> Result<(Vec<Param>, Vec<Stmt>), GlossError> {
         self.expect(&TokenKind::LeftParen, "expected '(' after function name")?;
         let mut params = Vec::new();
         if !matches!(self.current_kind(), TokenKind::RightParen) {
             loop {
+                self.eat_identifier("mut");
                 let (name, _line) = self.expect_identifier("expected a parameter name")?;
+                self.parse_optional_type_annotation()?;
                 let default = if self.eat(&TokenKind::Equal) {
                     Some(self.parse_expression()?)
                 } else {
@@ -167,11 +482,68 @@ impl Parser {
                 if !self.eat(&TokenKind::Comma) {
                     break;
                 }
+                if matches!(self.current_kind(), TokenKind::RightParen) {
+                    break; // trailing comma
+                }
             }
         }
         self.expect(&TokenKind::RightParen, "expected ')' after parameters")?;
-        let body = self.parse_block()?;
+        if self.eat(&TokenKind::Arrow) {
+            self.parse_type()?; // return type annotation, erased
+        }
+        self.parse_optional_where_clause()?;
+        let body = self.parse_function_body()?;
         Ok((params, body))
+    }
+
+    /// Parses a function body block. Like Rust, a final expression
+    /// without a semicolon is the return value:
+    /// `fn add(a: i64, b: i64) -> i64 { a + b }`.
+    fn parse_function_body(&mut self) -> Result<Vec<Stmt>, GlossError> {
+        self.expect(&TokenKind::LeftBrace, "expected '{'")?;
+        let mut statements = Vec::new();
+        while !matches!(self.current_kind(), TokenKind::RightBrace) && !self.at_end() {
+            if self.eat(&TokenKind::Semicolon) {
+                continue;
+            }
+            if self.could_start_expression() {
+                let checkpoint = self.pos;
+                let line = self.current_line();
+                if let Ok(expr) = self.parse_expression() {
+                    if matches!(self.current_kind(), TokenKind::RightBrace) {
+                        statements.push(Stmt::Return {
+                            value: Some(expr),
+                            line,
+                        });
+                        break;
+                    }
+                }
+                self.pos = checkpoint;
+            }
+            statements.push(self.parse_statement()?);
+        }
+        self.expect(&TokenKind::RightBrace, "expected '}' after function body")?;
+        Ok(statements)
+    }
+
+    fn could_start_expression(&self) -> bool {
+        matches!(
+            self.current_kind(),
+            TokenKind::Number(_)
+                | TokenKind::Str(_)
+                | TokenKind::InterpStr(_)
+                | TokenKind::Identifier(_)
+                | TokenKind::True
+                | TokenKind::False
+                | TokenKind::Nil
+                | TokenKind::Match
+                | TokenKind::LeftParen
+                | TokenKind::LeftBracket
+                | TokenKind::LeftBrace
+                | TokenKind::Fn
+                | TokenKind::Minus
+                | TokenKind::Bang
+        )
     }
 
     fn parse_if(&mut self) -> Result<Stmt, GlossError> {
@@ -281,10 +653,10 @@ impl Parser {
     /// is used inside a larger expression. The transformation into a
     /// plain call happens here, at parse time.
     fn parse_pipe(&mut self) -> Result<Expr, GlossError> {
-        let mut left = self.parse_assignment()?;
+        let mut left = self.parse_range()?;
         while matches!(self.current_kind(), TokenKind::Pipe) {
             let pipe_token = self.advance();
-            let target = self.parse_assignment()?;
+            let target = self.parse_range()?;
             left = match target {
                 Expr::Call {
                     callee,
@@ -318,8 +690,66 @@ impl Parser {
         Ok(left)
     }
 
+    /// Rust-style ranges: `0..5` is `range(0, 5)` and `0..=5` is
+    /// `range(0, 6)`, so `for i in 0..5 { ... }` works as in Rust.
+    fn parse_range(&mut self) -> Result<Expr, GlossError> {
+        let left = self.parse_assignment()?;
+        let inclusive = match self.current_kind() {
+            TokenKind::DotDot => false,
+            TokenKind::DotDotEqual => true,
+            _ => return Ok(left),
+        };
+        let operator = self.advance();
+        let right = self.parse_assignment()?;
+        let end = if inclusive {
+            Expr::Binary {
+                left: Box::new(right),
+                op: BinaryOp::Add,
+                right: Box::new(Expr::Number(1.0)),
+                line: operator.line,
+            }
+        } else {
+            right
+        };
+        Ok(Expr::Call {
+            callee: Box::new(Expr::Variable {
+                name: "range".to_string(),
+                line: operator.line,
+            }),
+            arguments: vec![left, end],
+            line: operator.line,
+        })
+    }
+
     fn parse_assignment(&mut self) -> Result<Expr, GlossError> {
         let expr = self.parse_logical_or()?;
+        // Compound assignment: `x += 1`, `a[i] -= 2`, `m.k *= 3`.
+        let compound_op = match self.current_kind() {
+            TokenKind::PlusEqual => Some(BinaryOp::Add),
+            TokenKind::MinusEqual => Some(BinaryOp::Subtract),
+            TokenKind::StarEqual => Some(BinaryOp::Multiply),
+            TokenKind::SlashEqual => Some(BinaryOp::Divide),
+            TokenKind::PercentEqual => Some(BinaryOp::Modulo),
+            _ => None,
+        };
+        if let Some(op) = compound_op {
+            let operator = self.advance();
+            let value = self.parse_assignment()?;
+            return match expr {
+                Expr::Variable { .. } | Expr::Index { .. } | Expr::DotAccess { .. } => {
+                    Ok(Expr::CompoundAssign {
+                        target: Box::new(expr),
+                        op,
+                        value: Box::new(value),
+                        line: operator.line,
+                    })
+                }
+                _ => Err(GlossError::parse(
+                    operator.line,
+                    "invalid compound assignment target (expected a variable, an index, or a map field)",
+                )),
+            };
+        }
         if self.current_kind() == &TokenKind::Equal {
             let equals = self.advance();
             let value = self.parse_assignment()?; // right-associative
@@ -500,6 +930,9 @@ impl Parser {
                         if !self.eat(&TokenKind::Comma) {
                             break;
                         }
+                        if matches!(self.current_kind(), TokenKind::RightParen) {
+                            break; // trailing comma
+                        }
                     }
                 }
                 self.expect(&TokenKind::RightParen, "expected ')' after arguments")?;
@@ -670,6 +1103,14 @@ impl Parser {
                 Ok(Expr::Nil)
             }
             TokenKind::Identifier(name) => {
+                // Rust macro sugar: `println!(...)`, `format!(...)`,
+                // and `vec![...]`. The `!` keeps these unambiguous
+                // with ordinary variables of the same name.
+                if matches!(self.peek_kind(1), TokenKind::Bang)
+                    && matches!(name.as_str(), "println" | "format" | "vec")
+                {
+                    return self.parse_macro(name, token.line);
+                }
                 self.advance();
                 Ok(Expr::Variable {
                     name,
@@ -741,6 +1182,7 @@ impl Parser {
                 if matches!(self.current_kind(), TokenKind::Identifier(_)) {
                     self.advance();
                 }
+                self.parse_optional_generics()?;
                 let (params, body) = self.parse_function_tail()?;
                 Ok(Expr::Function { params, body })
             }
@@ -749,5 +1191,154 @@ impl Parser {
                 format!("expected an expression, found '{}'", token.lexeme),
             )),
         }
+    }
+
+    /// Parses Rust macro sugar after seeing `name` followed by `!`:
+    /// `println!(...)` maps to Gloss `print`, `format!(...)` builds a
+    /// string, and `vec![...]` is an array literal (including the
+    /// `vec![value; count]` repeat form).
+    fn parse_macro(&mut self, name: String, line: usize) -> Result<Expr, GlossError> {
+        self.advance(); // macro name
+        self.advance(); // '!'
+        if name == "vec" {
+            self.expect(&TokenKind::LeftBracket, "expected '[' after 'vec!'")?;
+            let mut elements = Vec::new();
+            if !matches!(self.current_kind(), TokenKind::RightBracket) {
+                let first = self.parse_expression()?;
+                if self.eat(&TokenKind::Semicolon) {
+                    let count = self.parse_expression()?;
+                    self.expect(&TokenKind::RightBracket, "expected ']' after vec! repeat")?;
+                    return Ok(Expr::ArrayRepeat {
+                        value: Box::new(first),
+                        count: Box::new(count),
+                        line,
+                    });
+                }
+                elements.push(first);
+                while self.eat(&TokenKind::Comma) {
+                    if matches!(self.current_kind(), TokenKind::RightBracket) {
+                        break; // trailing comma
+                    }
+                    elements.push(self.parse_expression()?);
+                }
+            }
+            self.expect(&TokenKind::RightBracket, "expected ']' after vec! elements")?;
+            return Ok(Expr::ArrayLiteral(elements));
+        }
+
+        self.expect(&TokenKind::LeftParen, "expected '(' after macro name")?;
+        let mut arguments = Vec::new();
+        if !matches!(self.current_kind(), TokenKind::RightParen) {
+            loop {
+                arguments.push(self.parse_expression()?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+                if matches!(self.current_kind(), TokenKind::RightParen) {
+                    break; // trailing comma
+                }
+            }
+        }
+        self.expect(&TokenKind::RightParen, "expected ')' after macro arguments")?;
+
+        if name == "format" {
+            return self.format_expression(arguments, line);
+        }
+        // println!(...): fill `{}` / `{:?}` placeholders when the
+        // first argument is a format string, else print as-is.
+        if let Some(formatted) = self.try_format_expression(&arguments, line)? {
+            return Ok(Expr::Call {
+                callee: Box::new(Expr::Variable {
+                    name: "print".to_string(),
+                    line,
+                }),
+                arguments: vec![formatted],
+                line,
+            });
+        }
+        Ok(Expr::Call {
+            callee: Box::new(Expr::Variable {
+                name: "print".to_string(),
+                line,
+            }),
+            arguments,
+            line,
+        })
+    }
+
+    /// `format!("{} + {}", a, b)` as a Gloss string concatenation.
+    fn format_expression(&mut self, arguments: Vec<Expr>, line: usize) -> Result<Expr, GlossError> {
+        match self.try_format_expression(&arguments, line)? {
+            Some(formatted) => Ok(formatted),
+            None => {
+                if arguments.len() == 1 {
+                    Ok(arguments.into_iter().next().unwrap())
+                } else {
+                    Err(GlossError::parse(
+                        line,
+                        "format! needs a format string with {} placeholders",
+                    ))
+                }
+            }
+        }
+    }
+
+    /// If `arguments` starts with a string containing `{}` or `{:?}`
+    /// placeholders, builds the concatenation that fills them with
+    /// the remaining arguments (display form). Returns `None` when
+    /// there is no format string to fill.
+    fn try_format_expression(
+        &mut self,
+        arguments: &[Expr],
+        line: usize,
+    ) -> Result<Option<Expr>, GlossError> {
+        let text = match arguments.first() {
+            Some(Expr::Str(text)) => text.clone(),
+            _ => return Ok(None),
+        };
+        if !text.contains("{}") && !text.contains("{:?}") {
+            return Ok(None);
+        }
+        let mut parts: Vec<String> = Vec::new();
+        let mut rest = text.as_str();
+        loop {
+            let plain = rest.find("{}");
+            let debug = rest.find("{:?}");
+            let (index, width) = match (plain, debug) {
+                (Some(a), Some(b)) if a <= b => (a, 2),
+                (Some(a), None) => (a, 2),
+                (_, Some(b)) => (b, 4),
+                (None, None) => break,
+            };
+            parts.push(rest[..index].to_string());
+            rest = &rest[index + width..];
+        }
+        parts.push(rest.to_string());
+        let placeholders = parts.len() - 1;
+        if placeholders != arguments.len() - 1 {
+            return Err(GlossError::parse(
+                line,
+                format!(
+                    "format string has {placeholders} placeholder(s) but {} argument(s) were given",
+                    arguments.len() - 1
+                ),
+            ));
+        }
+        let mut expr = Expr::Str(parts[0].clone());
+        for (index, argument) in arguments.iter().skip(1).enumerate() {
+            expr = Expr::Binary {
+                left: Box::new(expr),
+                op: BinaryOp::Add,
+                right: Box::new(argument.clone()),
+                line,
+            };
+            expr = Expr::Binary {
+                left: Box::new(expr),
+                op: BinaryOp::Add,
+                right: Box::new(Expr::Str(parts[index + 1].clone())),
+                line,
+            };
+        }
+        Ok(Some(expr))
     }
 }

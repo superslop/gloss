@@ -16,7 +16,7 @@ use std::rc::Rc;
 use crate::value::Value;
 
 /// One scope: a set of names plus an optional link to the parent scope.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Environment {
     values: HashMap<String, Value>,
     parent: Option<Rc<RefCell<Environment>>>,

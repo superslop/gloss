@@ -1,0 +1,24 @@
+// Gloss is Rust rewritten in Rust, without the borrow checker.
+// Type annotations, `let mut`, `vec!`, `println!`, ranges, compound
+// assignment, a tail-expression return, and `fn main()`.
+
+fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+fn main() {
+    let mut total: i64 = 0;
+    let numbers: Vec<i64> = vec![1, 2, 3, 4];
+    for n in numbers {
+        total += n;
+    }
+    println!("total = {}", total);
+    println!("add = {:?}", add(total, 32));
+
+    let repeated: Vec<i64> = vec![7; 3];
+    println!("repeated = {:?}", repeated);
+
+    for i in 0..3 {
+        println!("i = {}", i);
+    }
+}
