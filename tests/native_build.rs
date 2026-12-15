@@ -42,7 +42,11 @@ fn run_ok(program: &Path, arguments: &[&Path]) -> String {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout).expect("stdout is UTF-8")
+    // Normalize line endings: Windows checkouts may give the
+    // expected-output file CRLF while program output uses LF.
+    String::from_utf8(output.stdout)
+        .expect("stdout is UTF-8")
+        .replace("\r\n", "\n")
 }
 
 /// Runs `source_file` interpreted and compiled; asserts the outputs
@@ -85,7 +89,9 @@ fn tour_matches_native() {
 #[test]
 fn showcase_matches_native() {
     let output = assert_same_output(&repo_path("examples/showcase.gloss"), "showcase");
-    let expected = std::fs::read_to_string(repo_path("examples/showcase.expected.txt")).unwrap();
+    let expected = std::fs::read_to_string(repo_path("examples/showcase.expected.txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
     assert_eq!(output, expected);
 }
 
